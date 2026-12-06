@@ -1,0 +1,13 @@
+Для того, чтобы интегрировать агента в общую систему надо:
+1) from court_document_agent import CourtDocumentAgent #путь к питон файлу сами настроите
+2) court_agent = CourtDocumentAgent(storage_dir="court_storage")   #один раз пишем на всё приложение
+3) result = court_agent.process(markup, "path/to/document.rtf") #вызываем при каждом новом документе, где markup разметка в виде json, второй аргумент путь к документу
+#В result вернётся {"status": "saved" | "skipped", "document_path": ..., "meta_path": ..., "folder": ..., "category": ...}
+4) нужно подключить апи ключ от groq, для этого в консоли установим все зависимости через pip install -r requirements.txt
+потом установим апи ключ через $env:GROQ_API_KEY="ваш_ключ", где апи нужно достать из https://console.groq.com
+5) все говото ,если все пройдет успешно то в корневой папке court_storage появятся новые подразделы и в конечном итоге добавятся 2 файла: наш документ и метаданные в виде json
+
+
+#замечания: сейчас мой агент можт обрабытывать только 4 типа дкоков, но это легко фиксится
+
+
