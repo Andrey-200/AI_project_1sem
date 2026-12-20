@@ -1,0 +1,21 @@
+Для того, чтобы интегрировать агент связей в общую систему надо:
+1) from court_link_agent import CourtLinkAgent 
+2) link_agent = CourtLinkAgent(storage_dir="court_storage")   
+3) result_links = link_agent.process(result["meta_path"]) #вызываем после court_agent.process(...), где result["meta_path"] — путь к .meta.json
+#В result_links вернётся {"status": "saved", "links_path": ..., "links": ..., "candidates": ...}
+#Связи сохраняются в <stem>.links.json рядом с meta, например Решение_2-1490_2017.links.json
+#Если links.json уже есть, повторный вызов вернёт status="skipped"
+#При точном дубликате документ и meta удаляются (delete_duplicates=True), status="duplicate_found"
+4) для link_agent апи ключ НЕ нужен — LLM работает локально через transformers
+#нужно один раз скачать зависимости: pip install -r requirements.txt
+#(там уже есть transformers, torch, accelerate; openai оставляем для court_document_agent)
+#веса модели Qwen/Qwen2.5-7B-Instruct скачаются сами при первом запуске (~15 ГБ, один раз)
+#если нет GPU — можно взять 3B: model="Qwen/Qwen2.5-3B-Instruct" или LLM_MODEL=Qwen/Qwen2.5-3B-Instruct
+5) все готово: после court_document_agent в папке документа появится третий файл <stem>.links.json со связями
+
+#замечания:
+#- link_agent читает поля из meta["classification"] (фолбэк на старое "document")
+#- sha256 документа считается на лету по файлу рядом с meta
+#- если LLM вернула не JSON — до 3 попыток (temp 0, затем 0.3), extract_json() вырезает JSON
+#- отключить удаление дубликатов: --no-delete или delete_duplicates=False
+#- пересчитать связи: удалить <stem>.links.json и вызвать process() снова
