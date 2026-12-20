@@ -1,40 +1,12 @@
-"""
-CourtDocumentAgent — раскладывает судебный документ по папкам хранилища.
-
-Что делает агент, по шагам:
-    1. Получает разметку документа (dict) и путь к файлу документа.
-    2. Отправляет разметку в LLM (Groq). LLM возвращает классификацию:
-       ветвь суда, категорию дел, вид документа, номер дела и т.д.
-       Сам документ LLM не видит — файл только копируется.
-    3. Проверяет ответ LLM. Если есть ошибка — просит LLM исправить (до 4 попыток).
-    4. Копирует документ в папку:
-           <хранилище>/<Ветвь суда>/<Категория дел>/<Вид документа>/
-       с именем:  ВИД_ДОКУМЕНТА_номер дела.расширение   (например Решение_2-1490_2017.rtf)
-       Рядом кладёт файл с метаданными:  Решение_2-1490_2017.meta.json
-       Если файл с таким именем уже есть — он перезаписывается.
-
-Использование:
-    from court_document_agent import CourtDocumentAgent
-    agent = CourtDocumentAgent(storage_dir="court_storage")
-    result = agent.process(markup, "path/to/document.rtf")
-
-Настройки (переменные окружения):
-    GROQ_API_KEY — ключ API (обязательно)
-    LLM_MODEL    — модель, по умолчанию openai/gpt-oss-120b
-    LLM_BASE_URL — адрес API, по умолчанию Groq
-"""
-
 import argparse
 import json
 import os
 import re
 import shutil
+import urllib.request
 from pathlib import Path
 
 
-# ----------------------------------------------------------------------
-# Справочники: допустимые значения классификации (по sudact.ru)
-# ----------------------------------------------------------------------
 COURT_BRANCHES = ["Верховный суд РФ", "Суды общей юрисдикции", "Арбитражные суды",
                   "Мировые судьи", "Иное"]
 CATEGORIES = ["Гражданские дела", "Административные дела", "Административные правонарушения",
@@ -49,9 +21,6 @@ OUTCOMES = ["Удовлетворено", "Частично удовлетвор
             "Не установлен"]
 
 
-# ----------------------------------------------------------------------
-# Схема ответа, которую должна вернуть LLM
-# ----------------------------------------------------------------------
 _TEXT = {"type": "string"}
 _PERSON = {"type": "object", "properties": {"name": _TEXT, "role": _TEXT, "details": _TEXT},
            "required": ["name"]}
@@ -81,7 +50,6 @@ RESPONSE_SCHEMA = {
     },
 }
 
-
 SYSTEM_PROMPT = (
     "Ты — агент приёма судебных документов. Тебе дают JSON с полями разметки одного "
     "судебного документа (названия полей могут быть разными). Это единственный источник данных: "
@@ -110,49 +78,31 @@ SYSTEM_PROMPT = (
 
 
 class CourtDocumentAgent:
-    DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-    DEFAULT_MODEL = "openai/gpt-oss-120b"
-    MAX_ATTEMPTS = 4   # сколько раз просим LLM ответить (первый раз + исправления)
+    DEFAULT_BASE_URL = "http://localhost:11434"   
+    DEFAULT_MODEL = "qwen3:8b"
+    MAX_ATTEMPTS = 4   
 
     def __init__(self, storage_dir="court_storage"):
-        """Запоминает папку хранилища и подключается к LLM."""
-        from openai import OpenAI  # Groq работает через OpenAI SDK
-
-        api_key = os.environ.get("GROQ_API_KEY")
-        if not api_key:
-            raise RuntimeError("Задай GROQ_API_KEY (ключ из console.groq.com)")
-
         self.storage = Path(storage_dir)
         self.model = os.environ.get("LLM_MODEL", self.DEFAULT_MODEL)
-        self.client = OpenAI(api_key=api_key,
-                             base_url=os.environ.get("LLM_BASE_URL", self.DEFAULT_BASE_URL))
+        self.base_url = os.environ.get("LLM_BASE_URL", self.DEFAULT_BASE_URL).rstrip("/")
 
-    # ------------------------------------------------------------------
-    # Главная функция
-    # ------------------------------------------------------------------
     def process(self, markup: dict, document_path) -> dict:
-        """
-        Главная функция агента.
-        markup        — разметка документа (dict)
-        document_path — путь к файлу документа
-        Возвращает словарь с путями к сохранённым файлам и классификацией.
-        """
         document_path = Path(document_path)
         if not document_path.is_file():
             raise FileNotFoundError(f"Файл документа не найден: {document_path}")
+
+        self.tokens = {"input": 0, "output": 0, "total": 0, "requests": 0, "seconds": 0.0}
 
         record = self.classify(markup)
         return self.save(record, markup, document_path)
 
     def process_file(self, markup_json_path, document_path) -> dict:
-        """То же, что process, но разметка берётся из JSON-файла."""
         with open(markup_json_path, encoding="utf-8") as f:
             markup = json.load(f)
         return self.process(markup, document_path)
 
-    # ------------------------------------------------------------------
-    # Шаг 1. Классификация через LLM
-    # ------------------------------------------------------------------
+
     def classify(self, markup: dict) -> dict:
         """
         Отправляет разметку в LLM и возвращает проверенную классификацию.
@@ -170,7 +120,7 @@ class CourtDocumentAgent:
             messages.append({"role": "assistant", "content": answer})
             try:
                 return self.check_answer(json.loads(answer))
-            except ValueError as error:   # сюда же попадает «битый» JSON
+            except ValueError as error:
                 last_error = error
                 messages.append({"role": "user",
                                  "content": f"Ошибка: {error}. Верни исправленный JSON-объект целиком."})
@@ -179,35 +129,47 @@ class CourtDocumentAgent:
                            f"Последняя ошибка: {last_error}")
 
     def ask_llm(self, messages: list) -> str:
-        """Один запрос к LLM. Возвращает текст ответа (должен быть JSON)."""
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0,
+        request_body = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,              
+            "format": "json",             
+            "keep_alive": "30m",          
+            "options": {"temperature": 0},
+        }
+        request = urllib.request.Request(
+            self.base_url + "/api/chat",
+            data=json.dumps(request_body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
         )
-        return response.choices[0].message.content or ""
+        with urllib.request.urlopen(request, timeout=600) as response:
+            answer = json.loads(response.read().decode("utf-8"))
 
-    # ------------------------------------------------------------------
-    # Шаг 2. Проверка ответа LLM
-    # ------------------------------------------------------------------
+        self.count_tokens(answer)
+        return answer["message"]["content"]
+
+    def count_tokens(self, answer: dict):
+        input_tokens = answer.get("prompt_eval_count", 0)
+        output_tokens = answer.get("eval_count", 0)
+        self.tokens["input"] += input_tokens
+        self.tokens["output"] += output_tokens
+        self.tokens["total"] += input_tokens + output_tokens
+        self.tokens["requests"] += 1
+        self.tokens["seconds"] = round(self.tokens["seconds"] + answer.get("total_duration", 0) / 1e9, 2)
+
     @staticmethod
     def check_answer(answer: dict) -> dict:
-        """
-        Проверяет, что LLM вернула допустимые значения.
-        При ошибке бросает ValueError с понятным текстом (он уйдёт обратно в LLM).
-        """
         if not isinstance(answer, dict):
             raise ValueError("ответ должен быть JSON-объектом")
 
-        # обязательные поля из справочников
+        
         for field, allowed in (("court_branch", COURT_BRANCHES),
                                ("category", CATEGORIES),
                                ("doc_type", DOC_TYPES)):
             if answer.get(field) not in allowed:
                 raise ValueError(f"{field}='{answer.get(field)}' недопустимо. Допустимо: {allowed}")
 
-        # необязательные поля из справочников
+        
         for field, allowed in (("instance", INSTANCES),
                                ("outcome", OUTCOMES),
                                ("subcategory", CIVIL_SUBCATEGORIES)):
@@ -225,28 +187,21 @@ class CourtDocumentAgent:
         if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(date)):
             raise ValueError(f"doc_date='{date}' должен быть в формате YYYY-MM-DD")
 
-        # убираем пустые поля
+        
         record = {key: value for key, value in answer.items() if value not in (None, "", [], {})}
         record["case_numbers"] = case_numbers
         return record
 
-    # ------------------------------------------------------------------
-    # Шаг 3. Сохранение в хранилище
-    # ------------------------------------------------------------------
+
     def save(self, record: dict, markup: dict, document_path: Path) -> dict:
-        """
-        Копирует документ в папку <Ветвь суда>/<Категория дел>/<Вид документа>/
-        под именем ВИД_ДОКУМЕНТА_номер дела.расширение и кладёт рядом .meta.json.
-        Существующие файлы с тем же именем перезаписываются.
-        """
         folder = (self.storage
                   / clean_name(record["court_branch"])
                   / clean_name(record["category"])
                   / clean_name(record["doc_type"]))
         folder.mkdir(parents=True, exist_ok=True)
 
-        file_stem = clean_name(f"{record['doc_type']}_{record['case_numbers'][0]}")
         extension = document_path.suffix.lower()
+        file_stem = free_name(folder, clean_name(f"{record['doc_type']}_{record['case_numbers'][0]}"), extension)
 
         new_document_path = folder / f"{file_stem}{extension}"
         shutil.copyfile(document_path, new_document_path)
@@ -255,8 +210,9 @@ class CourtDocumentAgent:
         meta = {
             "classification": record,
             "original_file_name": document_path.name,
-            "source_markup": markup,   # исходная разметка целиком
+            "source_markup": markup,   
             "model": self.model,
+            "tokens": self.tokens,
         }
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -269,21 +225,28 @@ class CourtDocumentAgent:
             "category": record["category"],
             "doc_type": record["doc_type"],
             "case_numbers": record["case_numbers"],
+            "tokens": self.tokens,   
         }
 
 
 def clean_name(text: str) -> str:
-    """
-    Делает строку пригодной для имени файла или папки:
-    всё, кроме букв, цифр, пробела, точки, дефиса и _, заменяется на _.
-    Например '2-1490/2017' -> '2-1490_2017'.
-    """
     name = re.sub(r"[^\w .\-]", "_", str(text)).strip(" ._")
     return name[:80] or "без_названия"
 
 
+def free_name(folder: Path, file_stem: str, extension: str) -> str:
+    def is_taken(stem):
+        return (folder / f"{stem}{extension}").exists() or (folder / f"{stem}.meta.json").exists()
+
+    if not is_taken(file_stem):
+        return file_stem
+    clone_number = 1
+    while is_taken(f"{file_stem}_{clone_number}"):
+        clone_number += 1
+    return f"{file_stem}_{clone_number}"
+
+
 def main():
-    """Запуск из консоли: python court_document_agent.py --markup m.json --document d.rtf"""
     parser = argparse.ArgumentParser(description="Раскладка судебного документа по папкам хранилища")
     parser.add_argument("--markup", required=True, help="JSON с полями разметки")
     parser.add_argument("--document", required=True, help="файл документа")
