@@ -1,11 +1,3 @@
-# llm_client.py
-"""Подключение к LLM через OpenAI-совместимый API (Ollama, vLLM, YandexGPT...).
-
-Конфигурация через переменные окружения:
-  LLM_API_KEY    — ключ (для Ollama годится любое непустое значение, например "ollama")
-  LLM_BASE_URL   — адрес, например http://localhost:11434/v1
-  LLM_MODEL      — имя модели, например qwen2.5:3b
-"""
 
 import os
 import re
@@ -27,8 +19,6 @@ def _get_client() -> OpenAI:
 
 
 def _extract_json(raw: str) -> dict:
-    """LLM любит оборачивать JSON в ```json ...``` или добавлять текст вокруг.
-    Достаём первый сбалансированный JSON-объект."""
     raw = raw.strip()
     m = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S)
     if m:
@@ -48,8 +38,6 @@ def _extract_json(raw: str) -> dict:
 
 
 def call_llm(messages: list, max_retries: int = 2) -> dict:
-    """Один запрос к LLM. messages — список сообщений в формате OpenAI.
-    Возвращает решение агента: {'tool', 'args', ...}."""
     client = _get_client()
     model = os.environ["LLM_MODEL"]
 

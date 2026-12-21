@@ -1,10 +1,5 @@
-# my_agent.py
-"""Собственный ИИ-агент: LLM-мозг + инструменты + цикл принятия решений.
 
-Задача агента: обработать документ — извлечь text/spans, проверить их
-и решить, готов ли результат к передаче дальше.
-"""
-
+from converters import save_result_rtf
 import json
 from pathlib import Path
 from llm_client import call_llm
@@ -12,14 +7,11 @@ from doc_analyzer import analyze as analyze_document
 
 from spans_extractor import extract, _build_spans_from_text
 
-MAX_STEPS = 5          # защита от бесконечного цикла
+MAX_STEPS = 5
 
-
-# ---------- инструменты (то, чем агент владеет) ----------
 
 
 def tool_analyze_document(path: str) -> dict:
-    """Тип документа + извлечённые поля."""
     r = extract(path)
     if r.get("status") in ("unsupported", "corrupted", "error"):
         return {"ok": False, **r}
@@ -34,7 +26,6 @@ def tool_extract_file(path: str) -> dict:
 
 
 def tool_check_spans(path: str) -> dict:
-    """Пересобирает спаны по тексту и сверяет: не разъехались ли координаты."""
     r = extract(path)
     if r.get("status") in ("unsupported", "corrupted", "error"):
         return {"ok": False, **r}
@@ -62,8 +53,6 @@ TOOLS = {
 TOOLS_DESCRIPTION = "\n".join(f'- "{name}": {desc}' for name, (fn, desc) in TOOLS.items())
 
 
-# ---------- LLM-мозг ----------
-
 SYSTEM_PROMPT = f"""Ты — агент по обработке судебных документов. У тебя есть инструменты:
 
 {TOOLS_DESCRIPTION}
@@ -82,13 +71,6 @@ SYSTEM_PROMPT = f"""Ты — агент по обработке судебных
 Для finish используй "args": {{"summary": "..."}}"""
 
 
-#def call_llm(prompt: str) -> dict:
- #   """Обращение к LLM. Подставьте сюда свой клиент из agent2.py (Qwen)."""
-  #  # ... ваш вызов модели, как в agent2._build_extraction_prompt ...
-   # raise NotImplementedError("подключите LLM, как в agent2.py")
-
-
-# ---------- цикл агента ----------
 
 ORDER = ["extract_file", "check_spans", "analyze_document"]  # обязательный порядок
 
@@ -111,7 +93,6 @@ def run_agent(path: str) -> dict:
         args = decision.get("args") or {}
         path_arg = args.get("path", path)
 
-        # Оркестратор: модель может проскочить шаг — выполняем пропущенные сами
         if tool_name in ORDER:
             for name in ORDER[:ORDER.index(tool_name)]:
                 if name not in done:
@@ -132,7 +113,6 @@ def run_agent(path: str) -> dict:
         done.add(tool_name)
         print(f"[шаг {step}] {decision.get('thought', '')} -> {tool_name}: {result}")
 
-        # учёт фактов для основного вызова
         if tool_name == "extract_file":
             facts["n_words"] = result.get("n_words")
         elif tool_name == "check_spans":
@@ -143,7 +123,6 @@ def run_agent(path: str) -> dict:
 
         if tool_name == "finish":
             summary = result["summary"]
-            # модель дала пустышку — собираем сводку сами из накопленных фактов
             if len(summary) < 40:
                 parts = [f"файл {Path(path).name}"]
                 if "n_words" in facts:
@@ -163,6 +142,8 @@ def run_agent(path: str) -> dict:
 
     return {"ok": False, "error": f"агент не завершил работу за {MAX_STEPS} шагов"}
 
+result = run_agent("test1.txt")
+print(json.dumps(save_result_rtf(result, "test1_report.rtf"), ensure_ascii=False))
 
 
 if __name__ == "__main__":

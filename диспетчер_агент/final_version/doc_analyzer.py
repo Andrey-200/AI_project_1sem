@@ -1,9 +1,3 @@
-# doc_analyzer.py
-"""Определение типа судебного документа и извлечение полей.
-
-Автономный модуль: классификация — по ключевым словам,
-извлечение полей — через LLM (Ollama / любая OpenAI-совместимая модель).
-"""
 
 import json
 import os
@@ -31,7 +25,6 @@ FIELD_SCHEMA = {
     "Постановление": ["наименование_суда", "дата_вынесения", "судья", "состав_правонарушения", "статьи_законодательства"],
 }
 
-# Подсказки к коварным полям: объясняем модели, как их понимать
 FIELD_HINTS = {
     "заявитель": "сторона, от имени которой подан документ (доверитель, например ООО или физлицо, а не представитель)",
     "наименование_суда": "суд, КУДА адресован документ (первая строка)",
@@ -62,7 +55,6 @@ EXAMPLES = {
 }
 
 
-# Ключевые слова для классификации: ищем в первых строках документа
 TYPE_KEYWORDS = [
     ("Судебный приказ",     ("судебный приказ",)),
     ("Исполнительный лист", ("исполнительный лист",)),
@@ -82,12 +74,10 @@ def _model() -> str:
 
 
 def _classify_by_rules(text: str):
-    """Ищем заголовок в первых 600 символах. Первое совпадение — ответ."""
     head = text[:600].lower()
     for doc_type, kws in TYPE_KEYWORDS:
         for kw in kws:
             if kw in head:
-                # «Заявление» не должно ловить «исковое заявление»
                 if doc_type == "Заявление" and "исковое заявление" in head:
                     continue
                 return doc_type
@@ -95,7 +85,6 @@ def _classify_by_rules(text: str):
 
 
 def _classify_by_llm(text: str) -> str:
-    """Правила молчат — спрашиваем модель."""
     client = _get_client()
     resp = client.chat.completions.create(
         model=_model(),
@@ -115,7 +104,6 @@ def _classify_by_llm(text: str) -> str:
 
 
 def analyze(text: str) -> dict:
-    """Главная функция: тип + поля. Используется агентом как инструмент."""
     doc_type = _classify_by_rules(text) or _classify_by_llm(text)
     fields = FIELD_SCHEMA.get(doc_type, [])
     hints = "\n".join(f"- {f}: {FIELD_HINTS[f]}" for f in fields if f in FIELD_HINTS)
@@ -151,14 +139,12 @@ def analyze(text: str) -> dict:
     parsed = _extract_json(resp.choices[0].message.content)
 
     def _split_glued(value):
-        """Чинит артефакты вида 'ОтложениеОб' -> 'Отложение Об'."""
         if isinstance(value, str):
             return re.sub(r"(?<=[а-яё])(?=[А-ЯЁ])", " ", value)
         return value
 
     result = {f: _split_glued(parsed.get(f)) for f in fields}
 
-    #result = {f: parsed.get(f) for f in fields}
     return {"document_type": doc_type, "fields": result}
 
 
