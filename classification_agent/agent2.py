@@ -185,6 +185,11 @@ class LegalDocumentAgent:
             return {}
 
     def analyze(self, document_text: str) -> dict:
+        document_text_tuple = sanitize(document_text)
+        document_text = document_text_tuple[0]
+        errors = injectionsignals(document_text)
+        if len(errors) > 0:
+            raise ValueError("В текссте документа содержатся инструкции, нарушающие работу агента. Дальнейшая обработка невозможна")
         t0 = time.time()
         doc_type = self._classify(document_text)
         schema = self.FIELD_SCHEMA.get(doc_type, [])

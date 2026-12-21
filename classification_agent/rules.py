@@ -14,7 +14,6 @@ TITLE_RULES = [
     ("Ходатайство", re.compile(r"(?:^|[.:]\s|\n[ \t]*)Ходатайство\s+(?:о|об)\b")),
     ("Жалоба",      re.compile(r"(?:^|[.:]\s|\n[ \t]*)(?:(?:Апелляционная|Кассационная|Частная|Надзорная)\s+)?[Жж]алоба(?:\s+(?:на|о|об))?(?:[.\s]|$)")),
     ("Заявление",   re.compile(r"(?:^|[.:]\s|\n[ \t]*)Заявление\s+(?:о|об)\b")),
-    # то же заглавными (в реальных бумагах заголовок часто набран так)
     ("Иск",         re.compile(r"\bИСКОВОЕ\s+ЗАЯВЛЕНИЕ\b")),
     ("Ходатайство", re.compile(r"\bХОДАТАЙСТВО\b")),
     ("Жалоба",      re.compile(r"\b(?:(?:АПЕЛЛЯЦИОННАЯ|КАССАЦИОННАЯ|ЧАСТНАЯ|НАДЗОРНАЯ)\s+)?ЖАЛОБА\b")),
@@ -34,7 +33,7 @@ def _unique(text, rules):
     return found.pop() if len(found) == 1 else None
  
 def rule_label(text, header_len=150, title_len=400):
-    if text.isupper():   # весь текст заглавными: слова-заголовки встречаются и в теле, правилам верить нельзя
+    if text.isupper():
         return None
     return (_unique(text[:header_len], HEADER_RULES)
             or _unique(text[:title_len], TITLE_RULES)
