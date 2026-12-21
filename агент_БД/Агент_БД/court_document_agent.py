@@ -80,12 +80,14 @@ SYSTEM_PROMPT = (
 class CourtDocumentAgent:
     DEFAULT_BASE_URL = "http://localhost:11434"   
     DEFAULT_MODEL = "qwen3:8b"
-    MAX_ATTEMPTS = 4   
+    MAX_ATTEMPTS = 4
 
     def __init__(self, storage_dir="court_storage"):
         self.storage = Path(storage_dir)
         self.model = os.environ.get("LLM_MODEL", self.DEFAULT_MODEL)
         self.base_url = os.environ.get("LLM_BASE_URL", self.DEFAULT_BASE_URL).rstrip("/")
+        if self.base_url.endswith("/v1"):
+            self.base_url = self.base_url[:-3]
 
     def process(self, markup: dict, document_path) -> dict:
         document_path = Path(document_path)

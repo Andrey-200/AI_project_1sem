@@ -1,10 +1,7 @@
 
-import json
-import os
-
 import re
 
-from llm_client import _get_client, _extract_json
+from llm_client import call_llm
 
 DOC_TYPES = [
     "Ходатайство", "Жалоба", "Заявление", "Иск",
@@ -54,102 +51,117 @@ EXAMPLES = {
     },
 }
 
-
 TYPE_KEYWORDS = [
-    ("Судебный приказ",     ("судебный приказ",)),
+    ("Судебный приказ", ("судебный приказ",)),
     ("Исполнительный лист", ("исполнительный лист",)),
-    ("Приговор",            ("приговор",)),
-    ("Ходатайство",         ("ходатайство",)),
-    ("Жалоба",              ("апелляционная жалоба", "кассационная жалоба", "жалоба")),
-    ("Иск",                 ("исковое заявление", "исковое")),
-    ("Заявление",           ("заявление",)),
-    ("Определение",         ("определение",)),
-    ("Постановление",       ("постановление",)),
-    ("Решение",             ("решение",)),
+    ("Приговор", ("приговор",)),
+    ("Ходатайство", ("ходатайство",)),
+    ("Жалоба", ("апелляционная жалоба", "кассационная жалоба", "жалоба")),
+    ("Иск", ("исковое заявление", "исковое")),
+    ("Заявление", ("заявление",)),
+    ("Определение", ("определение",)),
+    ("Постановление", ("постановление",)),
+    ("Решение", ("решение",)),
 ]
-
-
-def _model() -> str:
-    return os.environ["LLM_MODEL"]
 
 
 def _classify_by_rules(text: str):
     head = text[:600].lower()
-    for doc_type, kws in TYPE_KEYWORDS:
-        for kw in kws:
-            if kw in head:
+
+    for doc_type, keywords in TYPE_KEYWORDS:
+        for keyword in keywords:
+            if keyword in head:
                 if doc_type == "Заявление" and "исковое заявление" in head:
                     continue
+
                 return doc_type
+
     return None
 
 
 def _classify_by_llm(text: str) -> str:
-    client = _get_client()
-    resp = client.chat.completions.create(
-        model=_model(),
-        messages=[
-            {"role": "system", "content": "Ты классифицируешь российские судебные документы. Отвечай только JSON."},
-            {"role": "user", "content": (
+    parsed = call_llm([
+        {
+            "role": "system",
+            "content": "Ты классифицируешь российские судебные документы. Отвечай только JSON."
+        },
+        {
+            "role": "user",
+            "content": (
                 f"Определи тип документа. Возможные типы: {', '.join(DOC_TYPES)}.\n"
-                f'Ответ — строго JSON вида {{"type": "..."}}.\n\n'
-                f"Теперь извлеки данные из этого документа:\n{text[:3000]}\n\n"
-                f"Документ:\n{text[:2000]}")}
-        ],
-        temperature=0,
-        max_tokens=100,
-    )
-    parsed = _extract_json(resp.choices[0].message.content)
-    return parsed.get("type") if parsed.get("type") in DOC_TYPES else "Заявление"
+                'Ответ — строго JSON вида {"type": "..."}.\n\n'
+                f"Документ:\n{text[:3000]}"
+            )
+        }
+    ])
+
+    doc_type = parsed.get("type")
+
+    return doc_type if doc_type in DOC_TYPES else "Заявление"
 
 
 def analyze(text: str) -> dict:
     doc_type = _classify_by_rules(text) or _classify_by_llm(text)
     fields = FIELD_SCHEMA.get(doc_type, [])
-    hints = "\n".join(f"- {f}: {FIELD_HINTS[f]}" for f in fields if f in FIELD_HINTS)
+
+    hints = "\n".join(
+        f"- {field}: {FIELD_HINTS[field]}"
+        for field in fields
+        if field in FIELD_HINTS
+    )
+
     hints_block = f"Пояснения к полям:\n{hints}\n\n" if hints else ""
+
     example = ""
+
     if doc_type in EXAMPLES:
         ex = EXAMPLES[doc_type]
-        example = (f"Пример документа:\n{ex['document']}\n"
-                   f"Пример правильного JSON:\n{ex['json']}\n\n")
+        example = (
+            f"Пример документа:\n{ex['document']}\n"
+            f"Пример правильного JSON:\n{ex['json']}\n\n"
+        )
 
-    client = _get_client()
-    resp = client.chat.completions.create(
-        model=_model(),
-        messages=[
-            {"role": "system", "content": "Ты извлекаешь данные из российских судебных документов. Отвечай только JSON."},
-            {"role": "user", "content": (
+    parsed = call_llm([
+        {
+            "role": "system",
+            "content": "Ты извлекаешь данные из российских судебных документов. Отвечай только JSON."
+        },
+        {
+            "role": "user",
+            "content": (
                 f"Тип документа: {doc_type}\n"
                 f"Извлеки поля: {', '.join(fields)}.\n"
-                f"Если поля нет в тексте, верни для него null.\n"
-                f"Падежи: имена людей указывай в именительном падеже "
-                f'Неверно: "Иванова И.И." Верно: "Иванов И.И.". '
-                f'Неверно: "от Петровой А.А." Верно: "Петрова А.А.".\n\n'
-                f"(Иванов И.И., а не Иванова И.И.). "
-                f"Названия судов и городов — как в документе (г. Владимира).\n\n"
+                "Если поля нет в тексте, верни для него null.\n"
+                "Имена людей указывай в именительном падеже.\n"
+                "Названия судов и городов указывай как в документе.\n\n"
                 f"{hints_block}"
                 f"{example}"
                 f"Документ:\n{text[:3000]}\n\n"
-                f"Ответ — строго JSON с ключами: {', '.join(fields)}.")}
-        ],
-        temperature=0,
-        max_tokens=500,
-    )
-    parsed = _extract_json(resp.choices[0].message.content)
+                f"Ответ — строго JSON с ключами: {', '.join(fields)}."
+            )
+        }
+    ])
 
-    def _split_glued(value):
+    def split_glued(value):
         if isinstance(value, str):
             return re.sub(r"(?<=[а-яё])(?=[А-ЯЁ])", " ", value)
+
         return value
 
-    result = {f: _split_glued(parsed.get(f)) for f in fields}
+    result = {
+        field: split_glued(parsed.get(field))
+        for field in fields
+    }
 
-    return {"document_type": doc_type, "fields": result}
+    return {
+        "document_type": doc_type,
+        "fields": result
+    }
 
 
 if __name__ == "__main__":
     import sys
     from pathlib import Path
+
     text = Path(sys.argv[1]).read_text(encoding="utf-8")
-    print(json.dumps(analyze(text), ensure_ascii=False, indent=2))
+    print(json.dumps(analyze(text), ensure_ascii=False, indent=4))

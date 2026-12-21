@@ -10,7 +10,6 @@ DATA_FILE = "data.json"
 FEEDBACK_FILE = "feedback.jsonl"
 
 
-# Загрузка данных
 def load_data():
     with open(DATA_FILE, "r", encoding="utf-8") as file:
         data = json.load(file)
@@ -18,7 +17,6 @@ def load_data():
     required_fields = [
         "document_id",
         "document_type",
-        "case_type",
         "text",
         "annotation"
     ]
@@ -33,7 +31,6 @@ def load_data():
     return data
 
 
-# Подготовка аннотации
 def prepare_annotation(data):
     return json.dumps(
         data["annotation"],
@@ -42,7 +39,6 @@ def prepare_annotation(data):
     )
 
 
-# Первый этап: формирование внутреннего костяка
 def generate_report_skeleton(data):
     system_prompt = """
 Ты — аналитический помощник по судебным документам.
@@ -59,6 +55,11 @@ def generate_report_skeleton(data):
 5. Не делай самостоятельных юридических выводов.
 6. Не оценивай законность решения суда.
 7. Не оценивай правильность квалификации и наказания.
+8. Если результаты диспетчера и классификатора расходятся,
+   сохрани оба значения.
+9. Не выбирай один результат как правильный.
+10. Не исправляй расхождения самостоятельно.
+11. Не скрывай сведения о расхождениях.
 
 СТРУКТУРА:
 
@@ -76,7 +77,6 @@ def generate_report_skeleton(data):
 
     user_prompt = f"""
 Тип документа: {data["document_type"]}
-Тип дела: {data["case_type"]}
 
 Аннотация:
 {prepare_annotation(data)}
@@ -99,7 +99,6 @@ def generate_report_skeleton(data):
     return response["message"]["content"]
 
 
-# Второй этап: формирование полноценного отчёта
 def enrich_report(data, skeleton):
     system_prompt = """
 Ты — помощник по подготовке информационных отчётов
@@ -129,6 +128,15 @@ def enrich_report(data, skeleton):
 9. Не путай номер главы с номером статьи.
 10. Если текст противоречит аннотации, не исправляй её.
     Укажи противоречие в отдельном разделе.
+11. Если диспетчер и классификатор указали разные
+    значения одного поля, сохрани оба значения.
+12. Укажи такие расхождения в разделе
+    «Особые замечания и расхождения».
+13. Не определяй самостоятельно, какой классификатор прав.
+14. Не заменяй результаты одного классификатора
+    результатами другого.
+15. Не скрывай расхождения даже в том случае,
+    если одно из значений кажется более вероятным.
 
 РАБОТА С ИНФОРМАЦИЕЙ:
 
@@ -197,6 +205,8 @@ def enrich_report(data, skeleton):
 Создай единый полноценный отчёт.
 Используй костяк как основу, а полный текст для дополнения.
 Сохрани все значения аннотации.
+Если классификаторы расходятся, отрази оба результата.
+Не выбирай самостоятельно правильный результат.
 Выведи только сам отчёт без дополнительных комментариев.
 """
 
@@ -215,26 +225,13 @@ def enrich_report(data, skeleton):
     return response["message"]["content"].strip()
 
 
-# Генерация итогового отчёта
 def create_full_report(data):
-    print("\nФормирование отчёта...\n")
-
-    # Внутренний этап: костяк
     skeleton = generate_report_skeleton(data)
-
-    # Второй этап: полноценный отчёт
     report = enrich_report(data, skeleton)
-
-    print("\n" + "=" * 60)
-    print("ИТОГОВЫЙ ОТЧЁТ")
-    print("=" * 60)
-    print(report)
-    print("=" * 60)
 
     return report
 
 
-# Контекст для диалога
 def prepare_context(data, report):
     return f"""
 Ты — чат-помощник по судебному документу.
@@ -253,6 +250,8 @@ def prepare_context(data, report):
 8. Не делай юридических выводов без отдельного запроса.
 9. Если информации нет, сообщи об этом.
 10. Отвечай непосредственно на вопрос, без лишних вступлений.
+11. Не выбирай самостоятельно между противоречащими
+    результатами диспетчера и классификатора.
 
 АННОТАЦИЯ:
 {prepare_annotation(data)}
@@ -265,7 +264,6 @@ def prepare_context(data, report):
 """
 
 
-# Сохранение обратной связи
 def save_feedback(user_input, document_id):
     feedback = {
         "document_id": document_id,
@@ -284,12 +282,9 @@ def save_feedback(user_input, document_id):
     print("Обратная связь сохранена.")
 
 
-# Основная программа
 def main():
     data = load_data()
-
     report = create_full_report(data)
-
     system_context = prepare_context(data, report)
 
     messages = [
@@ -300,10 +295,14 @@ def main():
     ]
 
     print("\n" + "=" * 60)
-    print("ДИАЛОГ С ДОКУМЕНТОМ")
+    print("ИТОГОВЫЙ ОТЧЁТ")
+    print("=" * 60)
+    print(report)
+    print("=" * 60)
+
+    print("\nДИАЛОГ С ДОКУМЕНТОМ")
     print("Введите /exit для выхода.")
     print("Введите /feedback для обратной связи.")
-    print("=" * 60)
 
     while True:
         user_input = input("\nВы: ").strip()
