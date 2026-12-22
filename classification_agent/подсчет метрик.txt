@@ -1,0 +1,6 @@
+eval_metrics.py считает метрики для классификаций
+run_remaining_metrics.py недостающие метрики после запуска eval_metrics.py
+
+в metrics.json лежат метрики классификаций 
+в field_metrics.json лежат метрики полей
+в injection_metrics.json лежат метрики защиты от промт-инъекцийы
